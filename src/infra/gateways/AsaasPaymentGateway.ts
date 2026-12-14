@@ -138,6 +138,23 @@ export class AsaasPaymentGateway extends IPaymentGateway {
     return payments;
   }
 
+  async listUnpaidSubscriptionPayments({ dueDateFrom }: IPaymentGateway.ListPaidPaymentsInput): Promise<IPaymentGateway.PaidPayment[]> {
+    const yesterday = new Intl.DateTimeFormat('en-CA', { timeZone: DEFAULT_TIME_ZONE })
+      .format(new Date(Date.now() - 86_400_000));
+    const payments: IPaymentGateway.PaidPayment[] = [];
+
+    for (const status of ['PENDING', 'OVERDUE']) {
+      const statusPayments = await this.listPaymentsByStatus(status, dueDateFrom, {
+        billingType: 'CREDIT_CARD',
+        'dueDate[le]': yesterday,
+      });
+
+      payments.push(...statusPayments.filter((payment) => payment.subscriptionRef));
+    }
+
+    return payments;
+  }
+
   async parseWebhook(headers: Record<string, string | undefined>, rawBody: string): Promise<IPaymentGateway.BillingEvent | null> {
     if (headers['asaas-access-token'] !== this.config.billing.asaas.webhookToken) {
       throw new BillingError('Invalid webhook token.');
@@ -190,7 +207,8 @@ export class AsaasPaymentGateway extends IPaymentGateway {
           amount: payload.payment?.value ?? 0,
         };
       case 'PAYMENT_OVERDUE':
-        return { ...base, type: 'PAYMENT_OVERDUE', paymentId: payload.payment?.id ?? '', subscriptionRef: payload.payment?.subscription, checkoutSession: payload.payment?.checkoutSession };
+      case 'PAYMENT_CREDIT_CARD_CAPTURE_REFUSED':
+        return { ...base, type: 'PAYMENT_OVERDUE', paymentId: payload.payment?.id ?? '', subscriptionRef: payload.payment?.subscription, checkoutSession: payload.payment?.checkoutSession, dueDate: payload.payment?.dueDate };
       case 'SUBSCRIPTION_CANCELED':
       case 'SUBSCRIPTION_DELETED':
         return { ...base, type: 'SUBSCRIPTION_CANCELED', subscriptionRef: payload.subscription?.id };
@@ -200,7 +218,11 @@ export class AsaasPaymentGateway extends IPaymentGateway {
     }
   }
 
-  private async listPaymentsByStatus(status: string, dueDateFrom: string): Promise<IPaymentGateway.PaidPayment[]> {
+  private async listPaymentsByStatus(
+    status: string,
+    dueDateFrom: string,
+    extraParams: Record<string, string> = {},
+  ): Promise<IPaymentGateway.PaidPayment[]> {
     const limit = 100;
     const payments: IPaymentGateway.PaidPayment[] = [];
     let offset = 0;
@@ -210,6 +232,7 @@ export class AsaasPaymentGateway extends IPaymentGateway {
       const query = new URLSearchParams({
         status,
         'dueDate[ge]': dueDateFrom,
+        ...extraParams,
         offset: String(offset),
         limit: String(limit),
       });

@@ -7,6 +7,7 @@ export abstract class IPaymentGateway {
   abstract findOpenSubscriptionPayment(input: { subscriptionRef: string }): Promise<IPaymentGateway.OpenPayment | null>;
   abstract listPaidPayments(input: IPaymentGateway.ListPaidPaymentsInput): Promise<IPaymentGateway.PaidPayment[]>;
   abstract listReversedPayments(input: IPaymentGateway.ListPaidPaymentsInput): Promise<IPaymentGateway.ReversedPayment[]>;
+  abstract listUnpaidSubscriptionPayments(input: IPaymentGateway.ListPaidPaymentsInput): Promise<IPaymentGateway.PaidPayment[]>;
   abstract parseWebhook(headers: Record<string, string | undefined>, rawBody: string): Promise<IPaymentGateway.BillingEvent | null>;
 }
 
@@ -41,7 +42,7 @@ export namespace IPaymentGateway {
     | { type: 'PAYMENT_CREATED'; paymentId: string; subscriptionRef?: string; checkoutSession?: string }
     | { type: 'PAYMENT_SUCCEEDED'; paymentId: string; subscriptionRef?: string; checkoutSession?: string; dueDate: string; amount: number }
     | { type: 'PAYMENT_REVERSED'; kind: ReversalKind; paymentId: string; subscriptionRef?: string; checkoutSession?: string; dueDate: string; amount: number }
-    | { type: 'PAYMENT_OVERDUE'; paymentId: string; subscriptionRef?: string; checkoutSession?: string }
+    | { type: 'PAYMENT_OVERDUE'; paymentId: string; subscriptionRef?: string; checkoutSession?: string; dueDate?: string }
     | { type: 'SUBSCRIPTION_CANCELED'; subscriptionRef?: string }
     | { type: 'CHECKOUT_EXPIRED' | 'CHECKOUT_CANCELED'; checkoutId: string }
   );

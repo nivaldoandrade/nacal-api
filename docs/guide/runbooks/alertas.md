@@ -6,6 +6,7 @@ Escopo: o que significa cada e-mail de alerta da API e o que fazer com ele. Todo
 |---|---|---|
 | `NaCal: estorno total · Pro descontado`, `NaCal: estorno parcial · Pro sem mudança`, `NaCal: chargeback aberto · ...` etc. | Webhook do Asaas | [Estorno e chargeback](#estorno-e-chargeback) |
 | `NaCal: pagamento de outra assinatura com o Pro ativo` | Webhook do Asaas | [Pagamento de outra assinatura com o Pro ativo](#pagamento-de-outra-assinatura-com-o-pro-ativo) |
+| `NaCal: cobrança da mensalidade não paga · pagamento pendente` | Webhook do Asaas ou reconciliação horária | [Mensalidade não paga](#mensalidade-não-paga) |
 | `NaCal: reconciliação de pagamentos encontrou divergências` | Reconciliação horária | [Reconciliação encontrou divergências](#reconciliação-encontrou-divergências) |
 | `ALARM: "nacal-api-prod-..."` (8 alarmes, entre eles 5xx do HTTP API, webhook do Asaas não-2xx e refeição `FAILED`) | CloudWatch | [Alarmes do CloudWatch](#alarmes-do-cloudwatch) |
 | Findings do GuardDuty | GuardDuty (configurado à mão em prod) | [GuardDuty](#guardduty) |
@@ -128,9 +129,20 @@ O que fazer:
 
 Exemplo: "Situação guardada antes do pagamento: assinatura mensal sub_A (ACTIVE)" e "Assinatura do pagamento: sub_B". A API passou a guardar a `sub_B` e lembra da `sub_A` em `replacedSubscriptionId`. Cancele uma das duas no painel e estorne o pagamento dela.
 
+## Mensalidade não paga
+
+Chega quando a cobrança da mensal não foi paga (cartão recusado, bloqueado ou sem limite) e a conta passou de `ACTIVE` para `PAST_DUE`. O `Origem` do e-mail diz quem percebeu: `PAYMENT_OVERDUE` ou `PAYMENT_CREDIT_CARD_CAPTURE_REFUSED` (webhook do Asaas), ou "reconciliação" quando o Asaas não mandou aviso e a reconciliação horária achou a cobrança de cartão vencida e sem pagamento. Só a mensal ativa, com a assinatura guardada na conta e com o ciclo da cobrança ainda não coberto pelo `paidUntil`, vira `PAST_DUE`: teste grátis, anual, cancelada e cobrança de outra assinatura não mudam.
+
+O que fazer: nada urgente.
+
+- No app, Planos mostra "Pagamento pendente" com "Pagar agora" (abre a fatura aberta) e a Home mostra a faixa "Não conseguimos cobrar a mensalidade no seu cartão".
+- O Pro continua até 3 dias depois do `paidUntil`; passado isso, a conta volta para o Free. O e-mail diz a data: se a reconciliação pegou a cobrança tarde, pode vir "o Pro já acabou" (a conta já está no Free e, se o usuário assinar de novo, o app cancela esta assinatura no Asaas e abre um checkout novo).
+- Se o usuário pagar a fatura, o `PAYMENT_CONFIRMED` volta a conta para `ACTIVE` e soma um mês ao `paidUntil`.
+- Para saber o motivo da recusa, abra a cobrança (`Pagamento` do e-mail) no painel do Asaas e veja o histórico. Se a assinatura não vai mais ser paga, não há nada a ajustar: a conta expira sozinha.
+
 ## Reconciliação encontrou divergências
 
-A reconciliação horária (só em prod) achou algo que o webhook não fez. O e-mail traz quatro listas; o detalhe está em [reconciliação](../fluxos/billing-reconciliacao.md#o-e-mail-de-alerta).
+A reconciliação horária (só em prod) achou algo que o webhook não fez. O e-mail traz quatro listas (cobranças que viraram pagamento pendente pela reconciliação têm o [e-mail próprio](#mensalidade-não-paga), não entram aqui); o detalhe está em [reconciliação](../fluxos/billing-reconciliacao.md#o-e-mail-de-alerta).
 
 | Lista | O que fazer |
 |---|---|

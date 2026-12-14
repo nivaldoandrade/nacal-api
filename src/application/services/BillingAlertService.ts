@@ -3,6 +3,7 @@ import { Subscription } from '@application/entities/Subscription';
 import { AlertGateway } from '@infra/gateways/AlertGateway';
 import { Injectable } from '@kernel/decorators/Injectable';
 import { logger } from '@shared/logger/logger';
+import { DEFAULT_TIME_ZONE } from '@shared/utils/timeZone';
 
 @Injectable()
 export class BillingAlertService {
@@ -80,6 +81,52 @@ export class BillingAlertService {
     } catch (error) {
       logger.error('duplicate subscription alert failed', { error });
     }
+  }
+
+  async alertPastDue({
+    accountId,
+    paymentId,
+    subscriptionRef,
+    origin,
+    pastDue,
+  }: BillingAlertService.AlertPastDueParams): Promise<void> {
+    try {
+      await this.alertGateway.publish({
+        subject: 'NaCal: cobrança da mensalidade não paga · pagamento pendente',
+        message: [
+          'A cobrança da mensalidade do Pro não foi paga (o cartão foi recusado ou a cobrança venceu sem pagamento). A conta passou para pagamento pendente.',
+          '',
+          `O que fazer: nada urgente. O app mostra "Pagar agora" para o usuário (enquanto o Pro valer) e ${BillingAlertService.describeProEnd(pastDue.proEndsAt)}. Para saber o motivo da recusa, veja o histórico da cobrança no painel do Asaas.`,
+          '',
+          `Conta: ${accountId}`,
+          `Pagamento: ${paymentId}`,
+          `Assinatura: ${subscriptionRef ?? 'nenhuma'}`,
+          `Origem: ${origin ?? 'reconciliação (o Asaas não mandou aviso)'}`,
+          `Antes: ${pastDue.before}`,
+          `Depois: ${pastDue.after}`,
+          '',
+          `Como agir: ${BillingAlertService.ALERTS_GUIDE}#mensalidade-não-paga`,
+        ].join('\n'),
+      });
+    } catch (error) {
+      logger.error('past due alert failed', { error });
+    }
+  }
+
+  private static formatDate(date: Date): string {
+    return new Intl.DateTimeFormat('pt-BR', { timeZone: DEFAULT_TIME_ZONE }).format(date);
+  }
+
+  private static describeProEnd(proEndsAt?: Date): string {
+    if (!proEndsAt) {
+      return 'a conta não tem período pago e está no Free';
+    }
+
+    if (proEndsAt > new Date()) {
+      return `o Pro continua até ${BillingAlertService.formatDate(proEndsAt)} e depois a conta volta para o Free`;
+    }
+
+    return `o Pro já acabou em ${BillingAlertService.formatDate(proEndsAt)} e a conta está no Free; se o usuário assinar de novo, o app cancela esta assinatura no Asaas e abre um checkout novo`;
   }
 
   static describeState(subscription: Subscription | null): string {
@@ -201,6 +248,20 @@ export namespace BillingAlertService {
     before: string;
     after?: string;
     canceledGatewaySubscriptionRef?: string;
+  };
+
+  export type PastDueOutcome = {
+    before: string;
+    after: string;
+    proEndsAt?: Date;
+  };
+
+  export type AlertPastDueParams = {
+    accountId: string;
+    paymentId: string;
+    subscriptionRef?: string;
+    origin?: string;
+    pastDue: PastDueOutcome;
   };
 
   export type ReversalAlertText = {

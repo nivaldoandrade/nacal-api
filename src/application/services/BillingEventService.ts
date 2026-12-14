@@ -85,6 +85,16 @@ export class BillingEventService {
       await this.billingAlertService.alertReversal({ accountId, event, subscriptionRef, reversal: outcome.reversal });
     }
 
+    if (outcome.pastDue && event.type === 'PAYMENT_OVERDUE') {
+      await this.billingAlertService.alertPastDue({
+        accountId,
+        paymentId: event.paymentId,
+        subscriptionRef,
+        origin: event.gatewayEvent,
+        pastDue: outcome.pastDue,
+      });
+    }
+
     return { handled: true, applied: outcome.applied, accountId, reversal: outcome.reversal?.result };
   }
 
@@ -109,7 +119,7 @@ export class BillingEventService {
   }
 
   private async applyToExisting(params: BillingEventService.ApplyToExistingParams): Promise<BillingEventService.EventOutcome> {
-    const { event, accountId, subscriptionRef, existing } = params;
+    const { event, accountId, plan, subscriptionRef, existing } = params;
 
     switch (event.type) {
       case 'PAYMENT_SUCCEEDED':
@@ -117,13 +127,7 @@ export class BillingEventService {
       case 'PAYMENT_REVERSED':
         return this.applyPaymentReversed({ ...params, event });
       case 'PAYMENT_OVERDUE':
-        if (!existing || existing.status === Subscription.Status.CANCELED || !this.isCurrentGatewaySubscription(existing, subscriptionRef)) {
-          return { applied: true, conflict: false };
-        }
-
-        existing.status = Subscription.Status.PAST_DUE;
-
-        return this.saveOutcome(existing);
+        return this.applyPaymentOverdue(existing, event.paymentId, plan, subscriptionRef, event.dueDate);
       case 'SUBSCRIPTION_CANCELED':
         if (!existing || existing.status === Subscription.Status.CANCELED || !this.isCurrentGatewaySubscription(existing, subscriptionRef)) {
           return { applied: true, conflict: false };
@@ -391,6 +395,59 @@ export class BillingEventService {
     return Boolean(existing?.paidUntil && existing.paidUntil >= Subscription.addCycle(dueDate, plan.cycle));
   }
 
+  private async applyPaymentOverdue(
+    existing: Subscription | null,
+    paymentId: string,
+    plan: BillingEventService.Plan,
+    subscriptionRef?: string,
+    dueDate?: string,
+  ): Promise<BillingEventService.EventOutcome> {
+    if (!this.shouldMarkPastDue(existing, paymentId, plan, subscriptionRef, dueDate)) {
+      return { applied: false, conflict: false };
+    }
+
+    const before = BillingAlertService.describeState(existing);
+
+    existing.status = Subscription.Status.PAST_DUE;
+
+    return this.saveOutcome(existing, {
+      applied: true,
+      pastDue: {
+        before,
+        after: BillingAlertService.describeState(existing),
+        proEndsAt: existing.paidUntil
+          ? new Date(existing.paidUntil.getTime() + Subscription.GRACE_DAYS * 86_400_000)
+          : undefined,
+      },
+    });
+  }
+
+  private shouldMarkPastDue(
+    existing: Subscription | null,
+    paymentId: string,
+    plan: BillingEventService.Plan,
+    subscriptionRef?: string,
+    dueDate?: string,
+  ): existing is Subscription {
+    if (!existing || existing.status !== Subscription.Status.ACTIVE || existing.planId !== Subscription.PlanId.PRO_MONTHLY) {
+      return false;
+    }
+
+    if (!subscriptionRef || subscriptionRef !== existing.gatewayRefs?.subscriptionId) {
+      return false;
+    }
+
+    if (existing.appliedPaymentIds?.includes(paymentId)) {
+      return false;
+    }
+
+    if (dueDate && !Number.isNaN(new Date(dueDate).getTime())) {
+      return !this.isPaymentCovered(existing, dueDate, plan);
+    }
+
+    return true;
+  }
+
   private isCurrentGatewaySubscription(existing: Subscription, subscriptionRef?: string): boolean {
     const currentSubscriptionRef = existing.gatewayRefs?.subscriptionId;
 
@@ -463,6 +520,7 @@ export namespace BillingEventService {
     conflict: boolean;
     duplicateSubscriptionContext?: string;
     reversal?: BillingAlertService.ReversalOutcome;
+    pastDue?: BillingAlertService.PastDueOutcome;
   };
 
   export type ApplyToSubscriptionParams = {

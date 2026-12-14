@@ -2,7 +2,7 @@
 
 ## Resumo
 
-Uma Lambda agendada roda **de hora em hora**, lista no Asaas os pagamentos confirmados e os estornados (estorno total ou chargeback) dos últimos 35 dias e passa cada um pela **mesma lógica do webhook** (`BillingEventService.apply`). Se o webhook já tinha feito o trabalho, nada muda. Se ele se perdeu, a assinatura é ativada (ou o ciclo estornado é descontado) e o time recebe um e-mail. É a rede de segurança do [billing](billing.md).
+Uma Lambda agendada roda **de hora em hora**, lista no Asaas os pagamentos confirmados, os estornados (estorno total ou chargeback) e as cobranças de cartão da assinatura vencidas e sem pagamento, dos últimos 35 dias e passa cada um pela **mesma lógica do webhook** (`BillingEventService.apply`). Se o webhook já tinha feito o trabalho, nada muda. Se ele se perdeu, a assinatura é ativada (ou o ciclo estornado é descontado) e o time recebe um e-mail. É a rede de segurança do [billing](billing.md).
 
 | | |
 |---|---|
@@ -57,6 +57,17 @@ sequenceDiagram
             Note over R: entra em reversed
         end
     end
+    R->>As: GET /v3/payments, status PENDING e OVERDUE, cartão, vencimento até ontem
+    loop cada cobrança de assinatura não paga
+        R->>W: PAYMENT_OVERDUE com eventId reconcile-unpaid#paymentId e dueDate
+        alt mensal ACTIVE, ciclo ainda não coberto
+            W->>DB: PAST_DUE
+            W->>SNS: alerta de mensalidade não paga
+            Note over R: entra em pastDue
+        else outro caso
+            W-->>R: applied false, ignorado
+        end
+    end
     opt houve activated, reversed, unmatched ou failed
         R->>SNS: alerta com a lista
     end
@@ -68,7 +79,8 @@ sequenceDiagram
 - **Pagamento coberto**: se o `paidUntil` da assinatura já cobre o ciclo daquele pagamento, o webhook fez o trabalho e nada é gravado (`applied: false`). O webhook segue a mesma regra; a diferença é que, com `skipCoveredPayment`, a reconciliação também não dispara o alerta de assinatura por cima do anual. Só os casos em que a reconciliação **mudou** algo entram em `activated`.
 - **Ordem por vencimento**: os pagamentos antigos são aplicados antes, para o primeiro pagamento de uma assinatura criar o vínculo `GATEWAY#` antes da renovação e o `paidUntil` avançar na ordem certa.
 - **Estornos**: os status `REFUNDED`, `CHARGEBACK_REQUESTED` e `CHARGEBACK_DISPUTE` (estes dois como chargeback aberto) passam pelo mesmo desconto do webhook ([Estorno e chargeback](billing.md#estorno-e-chargeback)), depois dos pagamentos confirmados e com o marcador `reconcile-reversal#<paymentId>`. A idempotência vem do `reversedPaymentIds` da assinatura: o estorno que o webhook já descontou dá `applied: false`. A reconciliação não manda o alerta de estorno por evento (o webhook manda); só os descontos feitos por ela entram no e-mail, em `reversed`. Estorno parcial e disputa ganha não entram (só o webhook alerta). Um estorno de pagamento com vencimento anterior à janela (ex.: anual pago há mais de 35 dias) só é visto pelo webhook ou numa invocação manual com `lookbackDays` maior.
-- **Fora do escopo**: `PAYMENT_OVERDUE` e cancelamentos perdidos. Um cancelamento perdido (o `SUBSCRIPTION_DELETED` que não chegou, ou um cancelamento no Asaas cuja gravação falhou) não dá Pro por tempo indeterminado: com o status preso em `ACTIVE`, o `resolveEffectivePlan` mantém o Pro só até `paidUntil` + 3 dias (`GRACE_DAYS`), porque o `paidUntil` só avança com pagamento confirmado. O erro fica só na tela (o app mostra a assinatura ativa). O cancelamento pelo app é síncrono e não depende do webhook.
+- **Cobrança de cartão não paga**: depois dos estornos, as cobranças de assinatura com `billingType=CREDIT_CARD`, status `PENDING` ou `OVERDUE` e vencimento até ontem (fuso de São Paulo) passam como `PAYMENT_OVERDUE` com o marcador `reconcile-unpaid#<paymentId>`. Cobre o cartão recusado em que o Asaas não manda `PAYMENT_OVERDUE`. Só a mensal `ACTIVE` cujo `paidUntil` ainda não cobre o ciclo da cobrança vira `PAST_DUE` (entra em `pastDue` e manda o [alerta próprio](../runbooks/alertas.md#mensalidade-não-paga), não o de divergência); o resto é ignorado, sem `unmatched`. Se a listagem falhar, entra em `failed`. Se a cobrança for paga depois, o `PAYMENT_CONFIRMED` volta a conta para `ACTIVE`.
+- **Fora do escopo**: cancelamentos perdidos. Um cancelamento perdido (o `SUBSCRIPTION_DELETED` que não chegou, ou um cancelamento no Asaas cuja gravação falhou) não dá Pro por tempo indeterminado: com o status preso em `ACTIVE`, o `resolveEffectivePlan` mantém o Pro só até `paidUntil` + 3 dias (`GRACE_DAYS`), porque o `paidUntil` só avança com pagamento confirmado. O erro fica só na tela (o app mostra a assinatura ativa). O cancelamento pelo app é síncrono e não depende do webhook.
 
 ## O e-mail de alerta
 
@@ -89,7 +101,7 @@ Além disso, o alarme `ReconcilePaymentsErrorsAlarm` (em `sls/resources/reconcil
 AWS_PROFILE=nacal-prod sls invoke -f reconcilePayments --stage prod --data '{"lookbackDays": 90}'
 ```
 
-A resposta traz `checked`, `activated`, `reversed`, `unmatched` e `failed`.
+A resposta traz `checked`, `activated`, `reversed`, `pastDue`, `unmatched` e `failed`.
 
 ## Arquivos envolvidos
 

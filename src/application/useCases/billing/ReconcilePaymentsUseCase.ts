@@ -35,6 +35,7 @@ export class ReconcilePaymentsUseCase {
       checked: payments.length,
       activated: [],
       reversed: [],
+      pastDue: [],
       unmatched: [],
       failed: [],
     };
@@ -48,6 +49,8 @@ export class ReconcilePaymentsUseCase {
     }
 
     await this.reconcileReversedPayments(dueDateFrom, markerTtlDays, output);
+
+    await this.reconcileUnpaidPayments(dueDateFrom, markerTtlDays, output);
 
     logger.info('billing reconciliation', output);
 
@@ -162,6 +165,44 @@ export class ReconcilePaymentsUseCase {
     }
   }
 
+  private async reconcileUnpaidPayments(
+    dueDateFrom: string,
+    markerTtlDays: number,
+    output: ReconcilePaymentsUseCase.Output,
+  ): Promise<void> {
+    let unpaidPayments: IPaymentGateway.PaidPayment[];
+
+    try {
+      unpaidPayments = await this.paymentGateway.listUnpaidSubscriptionPayments({ dueDateFrom });
+    } catch (error) {
+      output.failed.push({ paymentId: 'listagem de cobranças não pagas', error: this.describeError(error) });
+
+      return;
+    }
+
+    unpaidPayments.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+
+    for (const payment of unpaidPayments) {
+      try {
+        const { applied, accountId } = await this.billingEventService.apply({
+          type: 'PAYMENT_OVERDUE',
+          eventId: `reconcile-unpaid#${payment.paymentId}`,
+          externalReference: payment.externalReference,
+          paymentId: payment.paymentId,
+          subscriptionRef: payment.subscriptionRef,
+          checkoutSession: payment.checkoutSession,
+          dueDate: payment.dueDate,
+        }, { eventTtlDays: markerTtlDays });
+
+        if (applied && accountId) {
+          output.pastDue.push({ paymentId: payment.paymentId, dueDate: payment.dueDate, accountId });
+        }
+      } catch (error) {
+        output.failed.push({ paymentId: payment.paymentId, error: this.describeError(error) });
+      }
+    }
+  }
+
   private async alert(subject: string, lines: string[]): Promise<void> {
     await this.alertGateway.publish({
       subject: `NaCal: ${subject}`,
@@ -184,6 +225,7 @@ export namespace ReconcilePaymentsUseCase {
     checked: number;
     activated: Array<{ paymentId: string; dueDate: string; accountId: string }>;
     reversed: Array<{ paymentId: string; dueDate: string; accountId: string }>;
+    pastDue: Array<{ paymentId: string; dueDate: string; accountId: string }>;
     unmatched: Array<{ paymentId: string; dueDate: string }>;
     failed: Array<{ paymentId: string; error: string }>;
   };
